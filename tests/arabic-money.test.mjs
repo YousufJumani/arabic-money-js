@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  CURRENCIES,
   addMoney,
   allocateMoney,
   compareMoney,
@@ -575,5 +576,98 @@ describe("formatMoney — cross-check against Intl.NumberFormat", () => {
 
     const arUsd = new Intl.NumberFormat("ar-EG", { style: "currency", currency: "USD" }).format(1234.56);
     assert.ok(arUsd.includes("US$"), "ar-EG Intl spells USD as US$");
+  });
+});
+
+describe("three-decimal Gulf currencies", () => {
+  const currencies = [
+    ["KWD", "د.ك.", "دينار كويتي", "فلس"],
+    ["BHD", "د.ب.", "دينار بحريني", "فلس"],
+    ["OMR", "ر.ع.", "ريال عماني", "بيسة"],
+  ];
+
+  for (const [currency, symbol, name, minorName] of currencies) {
+    test(`${currency} uses 1,000 minor units and round-trips in both digit systems`, () => {
+      assert.equal(CURRENCIES[currency].exponent, 3);
+      assert.equal(toMinorUnits("1.234", { currency }), 1234);
+      assert.equal(toMinorUnits("١٫٢٣٤", { currency }), 1234);
+      assert.deepEqual(moneyFromAmount("1.234", currency), money(1234, currency));
+      assert.equal(fromMinorUnits(1234, currency), 1.234);
+      assert.equal(minorToDecimalString(1234, { currency }), "1.234");
+      assert.equal(minorToDecimalString(5, { currency }), "0.005");
+      assert.equal(formatMoney(1234567, { currency }), `1,234.567 ${symbol}`);
+      assert.equal(formatMoney(5, { currency, digits: "eastern" }), `٠٫٠٠٥ ${symbol}`);
+      for (const minorUnits of [0, 1, -1, 1234567, -1234567, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
+        const value = money(minorUnits, currency);
+        for (const digits of ["western", "eastern"]) {
+          for (const currencyDisplay of ["symbol", "code", "name"]) {
+            const text = formatMoney(value, { digits, currencyDisplay, accounting: true });
+            assert.deepEqual(parseMoney(text), value);
+          }
+        }
+        assert.equal(toMinorUnits(minorToDecimalString(minorUnits, { currency }), { currency }), minorUnits);
+      }
+      assert.deepEqual(parseMoney("1.234", { defaultCurrency: currency }), money(1234, currency));
+      assert.deepEqual(parseMoney(`١٢ ${name} و ٢٥ ${minorName}`), money(12025, currency));
+      assert.deepEqual(parseMoney(`-12 ${name} و25 ${minorName}`), money(-12025, currency));
+      assert.equal(parseMoney(`12.1 ${name} و25 ${minorName}`), null);
+      assert.equal(parseMoney(`12.345 ${currency} USD`), null);
+      assert.equal(parseMoney(`12.345 sale${currency}`), null);
+    });
+
+    test(`${currency} rounds half of a minor unit exactly, including signs`, () => {
+      for (const [rounding, positive, negative] of [
+        ["half-up", 1001, -1001],
+        ["half-even", 1000, -1000],
+        ["down", 1000, -1000],
+        ["up", 1001, -1001],
+        ["floor", 1000, -1001],
+        ["ceil", 1001, -1000],
+      ]) {
+        assert.equal(toMinorUnits("1.0005", { currency, rounding }), positive);
+        assert.equal(toMinorUnits("-1.0005", { currency, rounding }), negative);
+        assert.equal(toMinorUnits(1.0005, { currency, rounding }), positive);
+        assert.deepEqual(parseMoney(`١٫٠٠٠٥ ${currency}`, { rounding }), money(positive, currency));
+        assert.deepEqual(parseMoney(`(١٫٠٠٠٥ ${currency})`, { rounding }), money(negative, currency));
+      }
+      assert.equal(toMinorUnits("1.0015", { currency, rounding: "half-even" }), 1002);
+      assert.equal(toMinorUnits("0.0005", { currency }), 1);
+      assert.equal(toMinorUnits("-0.0005", { currency }), -1);
+      assert.equal(formatMoney(1005, { currency, fractionDigits: 2, currencyDisplay: "none" }), "1.01");
+      assert.equal(minorToDecimalString(1005, { currency, fractionDigits: 2, rounding: "half-even" }), "1.00");
+      assert.equal(formatMoney(-1005, { currency, fractionDigits: 2, rounding: "floor", currencyDisplay: "none" }), "-1.01");
+      assert.equal(formatMoney(1000, { currency, showFraction: "auto", currencyDisplay: "none" }), "1");
+      assert.throws(() => toMinorUnits("9007199254740.992", { currency }), RangeError);
+      assert.equal(parseMoney(`9007199254740.992 ${currency}`), null);
+    });
+
+    test(`${currency} compact notation uses major-unit thresholds`, () => {
+      const options = { currency, notation: "compact", currencyDisplay: "none" };
+      assert.equal(formatMoney(999999, options), "999.999");
+      assert.equal(formatMoney(1000000, options), "1 ألف");
+      assert.equal(formatMoney(1250000, options), "1.3 ألف");
+      assert.equal(formatMoney(999999999, options), "1 مليون");
+      assert.equal(formatMoney(1000000000000, options), "1 مليار");
+      assert.equal(formatMoney(1250000, { ...options, digits: "eastern" }), "١٫٣ ألف");
+    });
+  }
+
+  test("shared minor-unit names preserve bare AED and explicit currency context", () => {
+    assert.deepEqual(parseMoney("75 فلس"), money(75, "AED"));
+    assert.deepEqual(parseMoney("75 فلس كويتي"), money(75, "KWD"));
+    assert.deepEqual(parseMoney("75 فلس بحريني"), money(75, "BHD"));
+    assert.deepEqual(parseMoney("75 بيسة"), money(75, "OMR"));
+    assert.equal(parseMoney("12 KWD و25 فلس بحريني"), null);
+    assert.equal(parseMoney("12 OMR و25 فلس"), null);
+    assert.equal(parseMoney("12 KWD و25 هللة"), null);
+    assert.equal(parseMoney("12 دينار"), null);
+  });
+
+  test("positional conversion arguments and EGP default are unchanged", () => {
+    assert.equal(minorToDecimalString(123450, 3), "1234.500");
+    assert.equal(minorToDecimalString(150, undefined, "floor"), "1.50");
+    assert.equal(minorToDecimalString(125, 1, "half-even"), "1.2");
+    assert.equal(fromMinorUnits(1234), 12.34);
+    assert.equal(toMinorUnits("1.234"), 123);
   });
 });

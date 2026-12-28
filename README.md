@@ -1,8 +1,8 @@
 # arabic-money-js
 
 Zero-dependency TypeScript library to **format and parse money amounts in
-Arabic-speaking contexts** — Egyptian pounds, Saudi riyals, UAE dirhams and
-US dollars — with western (`0123`) or eastern Arabic-Indic (`٠١٢٣`) digits,
+Arabic-speaking contexts** — Egyptian pounds, Saudi riyals, UAE dirhams,
+US dollars, Kuwaiti and Bahraini dinars, and Omani rials — with western (`0123`) or eastern Arabic-Indic (`٠١٢٣`) digits,
 Arabic thousands/decimal separators (`٬` / `٫`), and exact integer
 minor-unit arithmetic (no floating-point money bugs).
 
@@ -16,7 +16,7 @@ types. No runtime dependencies.
 ## Core idea: integer minor units
 
 Amounts are stored as an integer count of minor units — piastres (قرش),
-halalas (هللة), fils (فلس) or cents — never as a float:
+halalas (هللة), fils (فلس), baisa (بيسة) or cents — never as a float:
 
 ```ts
 import { money, formatMoney } from "@mohmad-dev/arabic-money-js";
@@ -34,6 +34,19 @@ import { toMinorUnits, moneyFromAmount } from "@mohmad-dev/arabic-money-js";
 toMinorUnits(1.005); // 101  (Math.round(1.005 * 100) === 100)
 toMinorUnits("١٢٫٣٤"); // 1234
 moneyFromAmount(12.34, "SAR"); // { minorUnits: 1234, currency: "SAR" }
+toMinorUnits("1.2345", { currency: "KWD" }); // 1235 (half-fils rounded up)
+```
+
+For KWD, BHD and OMR, one major unit is 1,000 minor units.
+The other currencies and default EGP conversions retain 100 minor units
+per major unit. For reverse conversions, pass a currency explicitly:
+
+```ts
+import { fromMinorUnits, minorToDecimalString } from "@mohmad-dev/arabic-money-js";
+
+fromMinorUnits(1234, "KWD"); // 1.234 (number)
+minorToDecimalString(1234, { currency: "KWD" }); // "1.234" (exact)
+minorToDecimalString(1234, { currency: "KWD", fractionDigits: 2 }); // "1.23"
 ```
 
 ## Formatting
@@ -122,6 +135,17 @@ parseMoney("12,34 EGP"); // null — invalid grouping is rejected, not guessed
 Extra fraction digits are rounded exactly (`"1.005 EGP"` → 101 piastres with
 the default half-up rule; pass `{ rounding: "down" }` etc. to change it).
 
+For three-decimal currencies, the third decimal is retained and additional
+digits are rounded. Bare `فلس` continues to mean AED for compatibility;
+a preceding explicit KWD/BHD major-unit label or qualified minor label
+(`فلس كويتي` / `فلس بحريني`) disambiguates fils.
+
+```ts
+parseMoney("1.234 KWD"); // { minorUnits: 1234, currency: "KWD" }
+parseMoney("١٢ دينار بحريني و٢٥ فلس"); // { minorUnits: 12025, currency: "BHD" }
+parseMoney("1.234 OMR"); // { minorUnits: 1234, currency: "OMR" }
+```
+
 ## Arithmetic
 
 All operations are exact in minor units and refuse to mix currencies
@@ -148,8 +172,8 @@ Also available: `subtractMoney`, `divideMoney`, `negateMoney`,
 | `money(minorUnits, currency)` | Create a validated, frozen `Money` |
 | `moneyFromAmount(amount, currency, options?)` | Decimal amount → `Money` |
 | `toMinorUnits(amount, options?)` | Decimal amount → integer minor units |
-| `fromMinorUnits(minorUnits)` | Minor units → major-unit number |
-| `minorToDecimalString(minorUnits, fractionDigits?)` | Exact decimal string |
+| `fromMinorUnits(minorUnits, currency?)` | Minor units → major-unit number |
+| `minorToDecimalString(minorUnits, fractionDigitsOrOptions?, rounding?)` | Exact decimal string |
 | `formatMoney(moneyOrMinorUnits, options?)` | Display string |
 | `parseMoney(text, options?)` | String → `Money \| null` |
 | `addMoney` / `subtractMoney` / `sumMoney` | Same-currency addition |
@@ -158,17 +182,18 @@ Also available: `subtractMoney`, `divideMoney`, `negateMoney`,
 | `allocateMoney(money, ratios)` | Proportional shares (largest remainder) |
 | `compareMoney` / `equalsMoney` / `isZero` / `negateMoney` | Comparisons |
 | `convertDigits(text, to)` / `normalizeDigits(text)` | Digit-system conversion |
-| `CURRENCIES` | Metadata for EGP, SAR, AED, USD |
+| `CURRENCIES` | Metadata for EGP, SAR, AED, USD, KWD, BHD, OMR |
 
 Rounding modes everywhere: `"half-up"` (default, half away from zero),
 `"half-even"`, `"down"`, `"up"`, `"floor"`, `"ceil"`.
 
 ## Limitations
 
-- Currencies: EGP, SAR, AED, USD (all with 2 fraction digits). No exchange
-  rates or cross-currency conversion — that is deliberately out of scope.
+- Currencies: EGP, SAR, AED, USD (2 fraction digits); KWD, BHD, OMR
+  (3 fraction digits). No exchange rates or cross-currency conversion —
+  that is deliberately out of scope.
 - Amounts must fit in a safe integer of minor units
-  (±9,007,199,254,740,991), i.e. about ±90 trillion major units.
+  (±9,007,199,254,740,991), i.e. about ±90 trillion major units at 2 decimals or ±9 trillion at 3 decimals.
 - Amounts written as Arabic words ("خمسة جنيه") are not parsed.
 - A comma is always a thousands separator, never a decimal comma;
   ambiguous input like `"12,34"` is rejected rather than guessed.

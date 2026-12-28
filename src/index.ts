@@ -1,13 +1,13 @@
 /**
  * arabic-money-js — zero-dependency formatting and parsing of money amounts
- * for Arabic-speaking contexts (EGP, SAR, AED, USD).
+ * for Arabic-speaking contexts (EGP, SAR, AED, USD, KWD, BHD, OMR).
  *
  * Amounts are always represented as integer minor units (piastres, halalas,
  * fils, cents) so arithmetic never accumulates floating-point error:
  * `123456` minor units of EGP is 1,234.56 EGP.
  */
 
-export type CurrencyCode = "EGP" | "SAR" | "AED" | "USD";
+export type CurrencyCode = "EGP" | "SAR" | "AED" | "USD" | "KWD" | "BHD" | "OMR";
 
 /** `western` = 0123456789, `eastern` = ٠١٢٣٤٥٦٧٨٩ (Arabic-Indic). */
 export type DigitSystem = "western" | "eastern";
@@ -30,7 +30,7 @@ export type RoundingMode =
 export interface CurrencyInfo {
   readonly code: CurrencyCode;
   /** Number of fraction digits; minor unit = 10^-exponent of the major unit. */
-  readonly exponent: 2;
+  readonly exponent: 2 | 3;
   readonly symbol: string;
   readonly nameAr: string;
   readonly nameEn: string;
@@ -81,6 +81,36 @@ export const CURRENCIES: Readonly<Record<CurrencyCode, CurrencyInfo>> =
       minorNameEn: "cent",
       symbolPosition: "before",
     }),
+    KWD: Object.freeze({
+      code: "KWD",
+      exponent: 3,
+      symbol: "د.ك.",
+      nameAr: "دينار كويتي",
+      nameEn: "Kuwaiti dinar",
+      minorNameAr: "فلس",
+      minorNameEn: "fils",
+      symbolPosition: "after",
+    }),
+    BHD: Object.freeze({
+      code: "BHD",
+      exponent: 3,
+      symbol: "د.ب.",
+      nameAr: "دينار بحريني",
+      nameEn: "Bahraini dinar",
+      minorNameAr: "فلس",
+      minorNameEn: "fils",
+      symbolPosition: "after",
+    }),
+    OMR: Object.freeze({
+      code: "OMR",
+      exponent: 3,
+      symbol: "ر.ع.",
+      nameAr: "ريال عماني",
+      nameEn: "Omani rial",
+      minorNameAr: "بيسة",
+      minorNameEn: "baisa",
+      symbolPosition: "after",
+    }),
   });
 
 export interface Money {
@@ -96,7 +126,7 @@ export interface FormatOptions {
   digits?: DigitSystem;
   /** How the currency is shown. Default `"symbol"`. */
   currencyDisplay?: "symbol" | "code" | "name" | "none";
-  /** Fraction digits to show (0–6). Default: the currency exponent (2). */
+  /** Fraction digits to show (0–6). Default: the currency exponent. */
   fractionDigits?: number;
   /**
    * `always` (default) pads to `fractionDigits`; `auto` drops an all-zero
@@ -126,7 +156,7 @@ export interface ParseOptions {
   /** Currency assumed when the string names none. Default `"EGP"`. */
   defaultCurrency?: CurrencyCode;
   /**
-   * Rounding applied when the string has more than 2 fraction digits,
+   * Rounding applied when the string has more fraction digits than the currency exponent,
    * e.g. `"1.005 EGP"` → 101 minor units with the default `"half-up"`.
    */
   rounding?: RoundingMode;
@@ -134,7 +164,7 @@ export interface ParseOptions {
 
 export interface ToMinorUnitsOptions {
   rounding?: RoundingMode;
-  /** Validated if given; all supported currencies currently use exponent 2. */
+  /** Currency whose exponent determines the minor unit; defaults to EGP. */
   currency?: CurrencyCode;
 }
 
@@ -146,7 +176,7 @@ function assertCurrency(currency: CurrencyCode): CurrencyInfo {
   const info = (CURRENCIES as Record<string, CurrencyInfo>)[currency];
   if (!info) {
     throw new RangeError(
-      `Unsupported currency: ${String(currency)}. Expected one of EGP, SAR, AED, USD.`,
+      `Unsupported currency: ${String(currency)}. Expected one of EGP, SAR, AED, USD, KWD, BHD, OMR.`,
     );
   }
   return info;
@@ -385,10 +415,10 @@ export function toMinorUnits(
 ): number {
   const opts: ToMinorUnitsOptions =
     typeof options === "string" ? { rounding: options } : options;
-  if (opts.currency !== undefined) assertCurrency(opts.currency);
+  const exponent = assertCurrency(opts.currency ?? "EGP").exponent;
   const parts = decimalFromAmount(amount);
   return bigintToSafeNumber(
-    roundToScale(parts, 2, opts.rounding ?? "half-up"),
+    roundToScale(parts, exponent, opts.rounding ?? "half-up"),
     "Amount",
   );
 }
@@ -410,18 +440,29 @@ export function moneyFromAmount(
  * Note the result is a float; prefer {@link minorToDecimalString} or
  * {@link formatMoney} when exactness matters.
  */
-export function fromMinorUnits(minorUnits: number): number {
+export function fromMinorUnits(minorUnits: number, currency: CurrencyCode = "EGP"): number {
   assertMinorUnits(minorUnits);
-  return minorUnits / 100;
+  return minorUnits / 10 ** assertCurrency(currency).exponent;
+}
+
+/** Options for converting minor units to an exact decimal display string. */
+export interface MinorToDecimalStringOptions extends ToMinorUnitsOptions {
+  /** Display precision (0–6); defaults to the currency exponent. */
+  fractionDigits?: number;
 }
 
 /** Exact decimal string for minor units, e.g. `123456` → `"1234.56"`. */
 export function minorToDecimalString(
   minorUnits: number,
-  fractionDigits = 2,
+  digitsOrOptions: number | MinorToDecimalStringOptions = {},
   rounding: RoundingMode = "half-up",
 ): string {
   assertMinorUnits(minorUnits);
+  const options = typeof digitsOrOptions === "number"
+    ? { fractionDigits: digitsOrOptions, rounding }
+    : digitsOrOptions;
+  const exponent = assertCurrency(options.currency ?? "EGP").exponent;
+  const fractionDigits = options.fractionDigits ?? exponent;
   if (
     !Number.isInteger(fractionDigits) ||
     fractionDigits < 0 ||
@@ -433,10 +474,10 @@ export function minorToDecimalString(
     {
       sign: minorUnits < 0 ? -1 : 1,
       coefficient: BigInt(Math.abs(minorUnits)),
-      scale: 2,
+      scale: exponent,
     },
     fractionDigits,
-    rounding,
+    options.rounding ?? rounding,
   );
   const negative = scaled < 0n;
   const abs = (negative ? -scaled : scaled)
@@ -484,6 +525,7 @@ const COMPACT_SCALES = [
  */
 function formatCompactNumber(
   minorUnits: number,
+  exponent: number,
   digits: DigitSystem,
   thousandsSeparator: string,
   decimalSeparator: string,
@@ -501,16 +543,16 @@ function formatCompactNumber(
     return convertDigits(text, digits);
   };
 
-  // 1,000 major units in minor units (all currencies use exponent 2).
-  if (magnitude < 100_000n) {
-    const padded = magnitude.toString().padStart(3, "0");
-    const whole = padded.slice(0, -2);
-    const fraction = padded.slice(-2).replace(/0+$/, "");
+  // 1,000 major units expressed in the currency's own minor units.
+  if (magnitude < 10n ** BigInt(exponent + 3)) {
+    const padded = magnitude.toString().padStart(exponent + 1, "0");
+    const whole = padded.slice(0, -exponent);
+    const fraction = padded.slice(-exponent).replace(/0+$/, "");
     return assemble(whole, fraction);
   }
 
   let scaleIndex = COMPACT_SCALES.findIndex(
-    ({ power }) => magnitude >= 10n ** BigInt(2 + power),
+    ({ power }) => magnitude >= 10n ** BigInt(exponent + power),
   );
   if (scaleIndex === -1) scaleIndex = COMPACT_SCALES.length - 1;
 
@@ -519,9 +561,9 @@ function formatCompactNumber(
       power: number;
       word: string;
     };
-    // Tenths of the scaled unit: minor / 10^(2 + power), rounded to 1 dp.
+    // Tenths of the scaled unit: minor / 10^(exponent + power), rounded to 1 dp.
     const tenths = roundToScale(
-      { sign, coefficient: magnitude, scale: 2 + power },
+      { sign, coefficient: magnitude, scale: exponent + power },
       1,
       rounding,
     );
@@ -586,6 +628,7 @@ export function formatMoney(
     negative = value.minorUnits < 0;
     numberText = formatCompactNumber(
       value.minorUnits,
+      info.exponent,
       digits,
       thousandsSeparator,
       decimalSeparator,
@@ -718,6 +761,26 @@ const ALIASES: Alias[] = (
     ["cents", "USD", "minor"],
     ["cent", "USD", "minor"],
     ["¢", "USD", "minor"],
+    // Gulf currencies: explicit names avoid guessing from a bare dinar or rial.
+    ["دينار كويتي", "KWD", "major"],
+    ["د.ك.", "KWD", "major"],
+    ["د.ك", "KWD", "major"],
+    ["kwd", "KWD", "major"],
+    ["دينار بحريني", "BHD", "major"],
+    ["د.ب.", "BHD", "major"],
+    ["د.ب", "BHD", "major"],
+    ["bhd", "BHD", "major"],
+    ["ريال عماني", "OMR", "major"],
+    ["ر.ع.", "OMR", "major"],
+    ["ر.ع", "OMR", "major"],
+    ["omr", "OMR", "major"],
+    ["بيسة", "OMR", "minor"],
+    ["بيسات", "OMR", "minor"],
+    ["baisa", "OMR", "minor"],
+    ["baisas", "OMR", "minor"],
+    // Qualified fils aliases are unambiguous; the unqualified ones stay AED.
+    ["فلس كويتي", "KWD", "minor"],
+    ["فلس بحريني", "BHD", "minor"],
   ] as Array<[string, CurrencyCode, "major" | "minor"]>
 )
   .map(([text, currency, kind]) => ({ text, currency, kind }))
@@ -828,10 +891,20 @@ export function parseMoney(
     return money(Number(signed), currency);
   };
 
+  // The legacy two-decimal parser rounds the magnitude first. For the new
+  // three-decimal currencies, apply directional rounding to the signed
+  // amount while retaining the existing sign handling and legacy behavior.
+  const roundMagnitude = (parts: DecimalParts, scale: number, currency: CurrencyCode): bigint => {
+    const directed = sign < 0 && assertCurrency(currency).exponent === 3
+      ? rounding === "floor" ? "ceil" : rounding === "ceil" ? "floor" : rounding
+      : rounding;
+    return roundToScale(parts, scale, directed);
+  };
+
   if (matches.length === 0) {
     const parts = parseDecimalString(text);
     if (!parts || parts.sign < 0) return null;
-    return toResult(roundToScale(parts, 2, rounding), defaultCurrency);
+    return toResult(roundMagnitude(parts, assertCurrency(defaultCurrency).exponent, defaultCurrency), defaultCurrency);
   }
 
   if (matches.length === 1) {
@@ -842,15 +915,17 @@ export function parseMoney(
     // A minor-unit phrase ("25 قرش") counts minor units directly.
     const minor =
       match.kind === "minor"
-        ? roundToScale(parts, 0, rounding)
-        : roundToScale(parts, 2, rounding);
+        ? roundMagnitude(parts, 0, match.currency)
+        : roundMagnitude(parts, assertCurrency(match.currency).exponent, match.currency);
     return toResult(minor, match.currency);
   }
 
   // Two matches: only "<amount> <major> و <amount> <minor>" of one currency.
   const [first, second] = matches as [AliasMatch, AliasMatch];
   if (first.kind !== "major" || second.kind !== "minor") return null;
-  if (first.currency !== second.currency) return null;
+  const sharedFils = second.currency === "AED" &&
+    (first.currency === "KWD" || first.currency === "BHD");
+  if (first.currency !== second.currency && !sharedFils) return null;
   const majorText = text.slice(0, first.start).trim();
   const between = text.slice(first.end, second.start).trim();
   const after = text.slice(second.end).trim();
@@ -866,8 +941,8 @@ export function parseMoney(
     return null;
   }
   const total =
-    roundToScale(majorParts, 2, rounding) +
-    roundToScale(minorParts, 0, rounding);
+    roundMagnitude(majorParts, assertCurrency(first.currency).exponent, first.currency) +
+    roundMagnitude(minorParts, 0, first.currency);
   return toResult(total, first.currency);
 }
 
